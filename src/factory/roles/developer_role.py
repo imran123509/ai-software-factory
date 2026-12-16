@@ -20,7 +20,7 @@ from factory.agents.runtime import AgentRuntime, AgentSpec
 from factory.artifacts import LocalArtifactStore
 from factory.config import LLMSettings
 from factory.domain.change_policy import change_problems
-from factory.domain.enums import FailureClass, GateOutcome
+from factory.domain.enums import TASK_KIND_WORK, FailureClass, GateOutcome, TaskStatus
 from factory.domain.results import (
     ArtifactRef,
     Failure,
@@ -43,7 +43,13 @@ from factory.persistence.db import SessionFactory
 from factory.persistence.models import AcceptanceCriterion, Attempt, Document, Run, Task
 from factory.roles import developer
 from factory.roles.developer_tools import Workbench, line_reader
-from factory.roles.gates import GateRun, ownership_problems, run_gates
+from factory.roles.gates import (
+    PYTHON_GATES,
+    GateRun,
+    ownership_problems,
+    run_gates,
+    without_tests_for,
+)
 from factory.roles.prompts import load_prompt
 from factory.roles.registry import register_agent
 from factory.roles.reviewer import CodeReviewer, ReviewInputs
@@ -101,13 +107,33 @@ class DeveloperRole:
     def _agent_spec(self, bench: Workbench) -> AgentSpec:
         return developer.agent_spec(self._settings, bench=bench, role=self.role_name)
 
+    # A task may have no tests of its own yet: the run-level verification is what demands
+    # tests, and fails a run that collects none.
+    MAY_SKIP: frozenset[str] = frozenset({"tests"})
+
     async def _gates(self, context: TaskContext, workspace: Workspace) -> list[GateRun]:
+        pending = await self._unfinished_criteria(context)
         return await run_gates(
             self._sandbox,
             workspace.path,
             name_prefix=self._name_prefix(context),
             timeout_seconds=self._policy.default_timeout_seconds,
+            gates=without_tests_for(PYTHON_GATES, workspace.path, pending),
         )
+
+    async def _unfinished_criteria(self, context: TaskContext) -> set[str]:
+        """Criteria that another developer task still has to finish building."""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Task.ac_keys).where(
+                    Task.run_id == context.run_id,
+                    Task.kind == TASK_KIND_WORK,
+                    Task.role == DeveloperRole.role_name,
+                    Task.key != context.key,
+                    Task.status.not_in([TaskStatus.COMPLETED, TaskStatus.CANCELLED]),
+                )
+            )
+            return {key for keys in rows for key in keys}
 
     # -- shared helpers -------------------------------------------------------------------
 
@@ -285,14 +311,16 @@ class DeveloperRole:
                 validations=validations,
             )
         artifacts = await self._evidence(workspace, runs)
-        failure = verification_failure(validations)
+        failure = verification_failure(validations, may_skip=self.MAY_SKIP)
         if failure:
             failure = Failure(
                 failure.failure_class,
                 f"{failure.detail}\n\n{self._excerpt(runs)}",
                 failure.fingerprint,
             )
-        return StageResult(failure=failure, validations=validations, artifacts=artifacts)
+        return StageResult(
+            failure=failure, validations=validations, artifacts=artifacts, may_skip=self.MAY_SKIP
+        )
 
     async def _review(
         self,
@@ -329,7 +357,7 @@ class DeveloperRole:
         validations = (*checked.validations, Validation("review", outcome))
         artifacts = (*checked.artifacts, artifact)
         if not found.blocking:
-            return StageResult(validations=validations, artifacts=artifacts)
+            return StageResult(validations=validations, artifacts=artifacts, may_skip=self.MAY_SKIP)
 
         round_ = 1 + await self._earlier_review_rejections(context)
         listed = "\n".join(f"- {describe(f)}" for f in found.blocking)
@@ -340,7 +368,9 @@ class DeveloperRole:
             fingerprint(found.blocking),
             final=round_ >= MAX_REVIEW_ROUNDS,
         )
-        return StageResult(failure=failure, validations=validations, artifacts=artifacts)
+        return StageResult(
+            failure=failure, validations=validations, artifacts=artifacts, may_skip=self.MAY_SKIP
+        )
 
     async def _earlier_review_rejections(self, context: TaskContext) -> int:
         """Rejections by earlier attempts since a person last re-opened the task."""

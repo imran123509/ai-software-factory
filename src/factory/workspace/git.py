@@ -6,7 +6,7 @@ shell, without hooks, without a fsmonitor and without reading user or system con
 
 import asyncio
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from factory.domain.errors import FactoryError
@@ -51,12 +51,24 @@ def _environment() -> dict[str, str]:
     return env
 
 
-async def git(cwd: Path, *args: str, check: bool = True, timeout: float = 120) -> str:  # noqa: ASYNC109
-    command = ["git", *(f for c in _SAFE_CONFIG for f in ("-c", c)), *args]
+async def git(
+    cwd: Path,
+    *args: str,
+    check: bool = True,
+    timeout: float = 120,  # noqa: ASYNC109
+    env: Mapping[str, str] | None = None,
+    allow_protocol: str | None = None,
+) -> str:
+    """`env` and `allow_protocol` are for `workspace.remote`; no other command may reach a
+    remote."""
+    config = list(_SAFE_CONFIG)
+    if allow_protocol:
+        config.append(f"protocol.{allow_protocol}.allow=always")
+    command = ["git", *(f for c in config for f in ("-c", c)), *args]
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=cwd,
-        env=_environment(),
+        env={**_environment(), **(env or {})},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

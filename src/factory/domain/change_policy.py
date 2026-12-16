@@ -27,6 +27,11 @@ BASE_DEPENDENCIES = frozenset(
         "pytest-asyncio",
         "ruff",
         "mypy",
+        "redis",
+        "aiokafka",
+        "prometheus-client",
+        "fakeredis",
+        "aiosqlite",
         "starlette",
         "anyio",
         "greenlet",
@@ -51,8 +56,8 @@ def normalize(name: str) -> str:
 def _protected(path: str) -> str | None:
     lower = path.lower()
     name = lower.rsplit("/", 1)[-1]
-    if name in _PROTECTED_NAMES or lower.startswith(".github/"):
-        return f"{path} steers git or CI and may only be changed by a person"
+    if name in _PROTECTED_NAMES or lower.startswith((".github/", "deploy/")):
+        return f"{path} steers git, CI or deployment and may only be changed by a person"
     if name in _INSTALL_SCRIPTS:
         return f"{path} runs code when the project is installed; use pyproject.toml"
     return None

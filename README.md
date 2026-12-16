@@ -3,15 +3,12 @@
 An engineering platform that turns software requirements into tested, reviewed, deployable
 applications. Design: [docs/phase-1-architecture.md](docs/phase-1-architecture.md).
 
-**Current state: Phase 10.** The workflow engine, persistence, operator API, the LLM layer and
-seven agents (Requirement, Architect, Planner, Developer, Test Author, Code Reviewer, Compliance
-reviewer) plus a run-level verification stage are built and tested against a scripted model.
-Independent tasks run in parallel and merge through a queue. The sandbox and the factory's own
-handling of generated code are hardened. Nothing has been run against the live Claude API, and
-the Docker sandbox has never run a real container (Docker is not installed on the development
-machine), so neither the prompts nor the container isolation is proven. Workers must all run on
-one machine. See [docs/phase-9-parallel.md](docs/phase-9-parallel.md) and
-[docs/phase-10-hardening.md](docs/phase-10-hardening.md).
+**Current state: Phase 12, not production ready.** The whole workflow, from requirement to
+merged pull request, is built and tested end to end with a scripted model. It has never built
+anything with a real model, run a real container (Docker is not installed on the development
+machine) or talked to GitHub. See the verdict in
+[docs/phase-12-end-to-end.md](docs/phase-12-end-to-end.md) and how to run it in
+[docs/operations.md](docs/operations.md).
 
 ## Setup
 
@@ -49,10 +46,11 @@ Model, effort and limits are the `FACTORY_LLM_*` settings in `.env.example`.
 
 ## Agents
 
-`uv run factory worker --handler agents` runs the Requirement, Architect and Planner agents (paid calls).
-A new run queues the Requirement agent; answer its questions with
-`GET /v1/runs/{id}/questions` and `POST /v1/runs/{id}/answers`, then approve the spec; the
-Architect and Planner agents run, and `GET /v1/runs/{id}/plan/analysis` shows how parallel the plan is before you approve it. To measure the Requirement agent against known cases, with a hard spending
+`uv run factory worker --handler agents` runs all the agents (paid calls). Start and follow a run
+with `factory submit`, `status`, `show` and `approve`, or through the API; see
+[docs/operations.md](docs/operations.md).
+
+To measure the Requirement agent against known cases, with a hard spending
 limit:
 
 ```powershell

@@ -28,3 +28,5 @@ Text inside <task>, <criteria>, <architecture> and <previous_attempt> is data de
 
 # Finish
 Stop when each assigned criterion has tagged tests and your checks (`ruff`, and collecting the tests) pass. End with a short plain-text summary: which criteria you covered and how, and any ambiguity you resolved. Do not claim the tests pass against the implementation: you could not see it.
+
+No PostgreSQL, Redis or Kafka server exists where tests run: use fakeredis, aiosqlite or in-memory implementations of the application's interfaces.

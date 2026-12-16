@@ -46,6 +46,8 @@ class StageResult:
     validations: tuple[Validation, ...] = ()
     artifacts: tuple[ArtifactRef, ...] = ()
     cost_usd: Decimal = Decimal(0)
+    # Gates that are allowed to have had nothing to check.
+    may_skip: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -75,16 +77,25 @@ class Claim:
     lease_epoch: int = field(default=0)
 
 
-def verification_failure(validations: tuple[Validation, ...]) -> Failure | None:
-    """Verification passes only if at least one gate ran and every gate passed."""
+def verification_failure(
+    validations: tuple[Validation, ...], *, may_skip: frozenset[str] = frozenset()
+) -> Failure | None:
+    """Verification passes only if at least one gate ran and every gate passed, except that
+    a gate named in `may_skip` may have had nothing to check."""
     if not validations:
         return Failure(FailureClass.GATE, "no quality gate ran", "gates:none")
-    bad = sorted(f"{v.gate}:{v.outcome}" for v in validations if v.outcome != GateOutcome.PASSED)
+    bad = [
+        v
+        for v in validations
+        if v.outcome != GateOutcome.PASSED
+        and not (v.outcome == GateOutcome.SKIPPED and v.gate in may_skip)
+    ]
     if not bad:
         return None
-    only_errors = all(v.outcome in {GateOutcome.PASSED, GateOutcome.ERROR} for v in validations)
+    only_errors = all(v.outcome == GateOutcome.ERROR for v in bad)
     failure_class = FailureClass.INFRASTRUCTURE if only_errors else FailureClass.GATE
-    return Failure(failure_class, f"gates did not pass: {', '.join(bad)}", ",".join(bad))
+    names = sorted(f"{v.gate}:{v.outcome}" for v in bad)
+    return Failure(failure_class, f"gates did not pass: {', '.join(names)}", ",".join(names))
 
 
 def failure_from_exception(exc: BaseException) -> Failure | None:

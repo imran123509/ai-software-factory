@@ -17,6 +17,8 @@ from factory.domain.dag import longest_path_lengths
 from factory.domain.errors import InvalidDocumentError
 
 _IDENT = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+# Every HTTP system is health-checked and scraped; these may serve no listed requirement.
+_OPERATIONAL = ("/health", "/metrics")
 _METHODS = ("get", "put", "post", "delete", "patch", "options", "head")
 
 
@@ -149,6 +151,10 @@ def check_design(
         problems.append(str(exc))
         openapi = {}
     problems += _check_operations(openapi, requirement_ids)
+    if paths := openapi.get("paths"):
+        for required in _OPERATIONAL:
+            if "get" not in (paths.get(required) or {}):
+                problems.append(f"the API must include GET {required} for monitoring")
     if draft.asgi_app and not valid_asgi_target(draft.asgi_app):
         problems.append(f"asgi_app {draft.asgi_app!r} must look like 'package.module:attribute'")
     if openapi.get("paths") and not draft.asgi_app:
@@ -174,7 +180,9 @@ def _check_operations(openapi: dict[str, Any], requirement_ids: set[str]) -> lis
                 problems.append(f"operationId {operation_id!r} is used twice")
             seen.add(str(operation_id))
             refs = operation.get("x-requirements")
-            if not isinstance(refs, list) or not refs:
+            if path in _OPERATIONAL and method == "get" and not refs:
+                pass
+            elif not isinstance(refs, list) or not refs:
                 problems.append(f"{label} has no x-requirements")
             elif unknown := sorted({str(r) for r in refs} - requirement_ids):
                 problems.append(f"{label} cites unknown requirements {unknown}")

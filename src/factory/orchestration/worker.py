@@ -108,7 +108,8 @@ class Worker:
                     )
                 )
             if stage == TaskStatus.VERIFYING and result.failure is None:
-                result = replace(result, failure=verification_failure(result.validations))
+                failure = verification_failure(result.validations, may_skip=result.may_skip)
+                result = replace(result, failure=failure)
             async with lease.lock:
                 status = await self._scheduler.finish_stage(claim, stage, result)
                 if status not in ACTIVE_TASK_STATUSES:

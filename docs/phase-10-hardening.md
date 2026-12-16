@@ -1,6 +1,6 @@
 # Phase 10: Docker execution and security hardening
 
-Status: **implemented, awaiting approval**. Date: 2026-12-16.
+Status: **approved**. Date: 2026-12-16.
 **No container has ever been run.** Docker is not installed on the development machine, so every
 statement about what a container prevents is a statement about the flags passed to Docker, not
 an observation.

@@ -5,10 +5,11 @@ that cannot run is an `error`, never a pass. Verification passes only if at leas
 ran and every gate passed (see `verification_failure`).
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from factory.domain.compliance import check_test_module
 from factory.domain.enums import GateOutcome
 from factory.domain.planning import paths_overlap
 from factory.domain.results import Validation
@@ -38,7 +39,9 @@ class Gate:
 
 PYTHON_GATES: tuple[Gate, ...] = (
     Gate("syntax", ("python", "-c", _SYNTAX_CHECK)),
-    Gate("lint", ("ruff", "check", "--no-cache", ".")),
+    # Import order is not judged: ruff decides what is first-party from the files that exist,
+    # so another task adding a package would turn an unchanged file into a failure.
+    Gate("lint", ("ruff", "check", "--no-cache", "--extend-ignore", "I001", ".")),
     Gate(
         "tests",
         (
@@ -134,3 +137,29 @@ def ownership_problems(changed: Sequence[str], owned: Sequence[str]) -> list[str
         for path in changed
         if not any(paths_overlap(glob, path) for glob in owned)
     ]
+
+
+def without_tests_for(
+    gates: Sequence[Gate], workdir: Path, unfinished: Collection[str]
+) -> tuple[Gate, ...]:
+    """The gates, leaving out test files tagged with a criterion whose code is not finished.
+
+    Acceptance tests are written alongside the code, so they can be merged before what they
+    test exists. They block the task that finishes the criterion, not the ones before it.
+    Whole files are left out because such a test usually fails already at import. The
+    run-level verification runs every test.
+    """
+    ignored = []
+    for path in sorted(workdir.rglob("*.py")):
+        if not (path.name.startswith("test_") or path.name.endswith("_test.py")):
+            continue
+        relative = path.relative_to(workdir).as_posix()
+        tags = check_test_module(
+            path.read_text(encoding="utf-8", errors="replace"), relative, set()
+        )
+        if set(tags.tags) & set(unfinished):
+            ignored.append(f"--ignore={relative}")
+    return tuple(
+        replace(gate, argv=(*gate.argv, *ignored)) if gate.name == "tests" else gate
+        for gate in gates
+    )

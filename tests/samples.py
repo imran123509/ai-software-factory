@@ -93,6 +93,9 @@ def openapi(**operation_changes: Any) -> dict[str, Any]:
             },
         },
     }
+    for name in ("health", "metrics"):
+        operation = {"operationId": name, "responses": {"200": {"description": "ok"}}}
+        document["paths"][f"/{name}"] = {"get": operation}
     document["paths"]["/notifications"]["post"].update(operation_changes)
     return document
 

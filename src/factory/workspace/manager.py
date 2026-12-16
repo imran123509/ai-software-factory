@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +23,7 @@ from uuid import UUID
 from factory.domain.errors import FactoryError
 from factory.workspace.git import GitError, git, git_ok
 from factory.workspace.locks import file_lock
+from factory.workspace.remote import Remote
 
 _KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -150,9 +151,21 @@ def _delete_tree(path: Path) -> None:
     shutil.rmtree(path, onexc=writable)
 
 
+@dataclass(frozen=True)
+class Outgoing:
+    head_sha: str
+    changed: tuple[str, ...]
+    contents: dict[str, str | None]  # at `head_sha`; None for a deleted file
+    history: str  # the patch of every commit to be sent
+    behind: int  # base-branch commits the work does not contain
+
+
 class WorkspaceManager:
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self, root: Path, upstream: Callable[[UUID], Awaitable[Remote | None]] | None = None
+    ) -> None:
         self._root = root.resolve()
+        self._upstream = upstream  # the repository a project's work starts from, if any
 
     def _project(self, project_id: UUID) -> Path:
         return self._root / project_id.hex
@@ -198,8 +211,75 @@ class WorkspaceManager:
         repo = await self._ensure_repo(project_id)
         branch = self.integration_branch(run_id)
         if not await git_ok(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"):
-            await git(repo, "branch", branch, "main")
+            remote = await self._upstream(project_id) if self._upstream else None
+            start = await self._fetch(repo, remote) if remote else "main"
+            await git(repo, "branch", branch, start)
         return branch
+
+    async def _fetch(self, repo: Path, remote: Remote) -> str:
+        """Bring the remote's base branch in and return the commit it points at."""
+        tracking = "refs/remotes/factory/base"
+        await git(
+            repo,
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            remote.url,
+            f"+refs/heads/{remote.default_branch}:{tracking}",
+            env=remote.env,
+            allow_protocol=remote.protocol,
+            timeout=600,
+        )
+        return (await git(repo, "rev-parse", tracking)).strip()
+
+    async def outgoing(self, project_id: UUID, run_id: UUID, remote: Remote) -> Outgoing:
+        """Everything that pushing the integration branch would send, for checking first."""
+        async with self._repo_lock(project_id):
+            repo = await self._ensure_repo(project_id)
+            ref = f"refs/heads/{self.integration_branch(run_id)}"
+            if not await git_ok(repo, "rev-parse", "--verify", "--quiet", ref):
+                raise WorkspaceError("this run has no integration branch on this machine")
+            base = await self._fetch(repo, remote)
+            head = (await git(repo, "rev-parse", ref)).strip()
+            if not await git_ok(repo, "merge-base", base, head):
+                raise WorkspaceError(
+                    "the run's work shares no history with the remote; start the run after "
+                    "the project is connected to the repository"
+                )
+            names = await git(
+                repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                f"{base}...{head}",
+            )  # fmt: skip
+            # Every commit, not only the net change: a removed secret is still pushed.
+            history = await git(
+                repo, "log", "-p", "--format=", "--no-renames", "--no-ext-diff",
+                "--no-textconv", "--diff-merges=first-parent", f"{base}..{head}",
+            )  # fmt: skip
+            behind = int(await git(repo, "rev-list", "--count", f"{head}..{base}"))
+            paths = tuple(sorted(p for p in names.split("\0") if p))
+            contents = {}
+            for path in paths:
+                blob = await git(repo, "cat-file", "blob", f"{head}:{path}", check=False)
+                contents[path] = None if blob.startswith("\0") else blob
+            return Outgoing(head, paths, contents, history, behind)
+
+    async def push_integration(
+        self, project_id: UUID, run_id: UUID, remote: Remote, head: str
+    ) -> None:
+        """Send exactly `head` to the run's own branch. Never forced, never another branch."""
+        async with self._repo_lock(project_id):
+            repo = await self._ensure_repo(project_id)
+            await git(
+                repo,
+                "push",
+                "--no-verify",
+                "--no-follow-tags",
+                remote.url,
+                f"{head}:refs/heads/{self.integration_branch(run_id)}",
+                env=remote.env,
+                allow_protocol=remote.protocol,
+                timeout=600,
+            )
 
     async def prepare(self, project_id: UUID, run_id: UUID, key: str, *, resume: bool) -> Workspace:
         """A worktree for one task. `resume` keeps work already in it (a crashed attempt
@@ -341,6 +421,7 @@ class WorkspaceManager:
 __all__ = [
     "GitError",
     "MergeConflictError",
+    "Outgoing",
     "Rebase",
     "Workspace",
     "WorkspaceError",

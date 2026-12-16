@@ -161,3 +161,17 @@ class EventOut(_Out):
     type: str
     payload: dict[str, Any]
     created_at: datetime
+
+
+class PublishedOut(_Out):
+    number: int
+    url: str
+    draft: bool
+    head_sha: str
+
+
+class SyncOut(_Out):
+    run_status: RunStatus
+    pull_request: str
+    url: str
+    ci: str

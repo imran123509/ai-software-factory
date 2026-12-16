@@ -70,7 +70,7 @@ def test_unapproved_or_unusual_dependencies_are_refused(text: str) -> None:
     "line", ["evil", "-r other.txt", "--index-url https://x", "git+https://x/y", "./local"]
 )
 def test_requirements_files_are_checked_line_by_line(line: str) -> None:
-    assert problems({"deploy/requirements-dev.txt": f"fastapi\n{line}\n"}), line
+    assert problems({"ops/requirements-dev.txt": f"fastapi\n{line}\n"}), line
 
 
 def test_a_person_can_approve_a_dependency() -> None:

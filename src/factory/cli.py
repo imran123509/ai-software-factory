@@ -7,14 +7,17 @@ from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import structlog
 import typer
 import uvicorn
 
 from factory.api.app import create_app
-from factory.config import LLMSettings, Settings
+from factory.config import GitHubSettings, LLMSettings, Settings
+from factory.domain.errors import FactoryError
 from factory.observability import configure_logging
+from factory.operator_cli import register as register_operator_commands
 from factory.orchestration.handlers import SimulatedHandler, TaskHandler
 from factory.orchestration.scheduler import Scheduler
 from factory.orchestration.worker import Worker
@@ -29,6 +32,7 @@ log = structlog.get_logger()
 app = typer.Typer(no_args_is_help=True, help="AI Software Factory")
 eval_app = typer.Typer(no_args_is_help=True, help="Evaluate the agents against known cases.")
 app.add_typer(eval_app, name="eval")
+register_operator_commands(app)
 
 
 class HandlerName(StrEnum):
@@ -76,28 +80,13 @@ def worker(
 async def _agent_handler(sessions: SessionFactory, settings: Settings) -> TaskHandler:
     from redis.asyncio import Redis
 
-    from factory.agents.runtime import AgentRuntime
-    from factory.agents.transcript import TranscriptStore
-    from factory.artifacts import LocalArtifactStore
+    from factory.composition import build_handler, sandbox_policy
     from factory.config import SandboxSettings
     from factory.llm.anthropic_provider import create_anthropic_provider
     from factory.llm.provider import LimitedProvider, LLMProvider
     from factory.llm.shared_limit import SharedLimitProvider, SharedRequestGate
-    from factory.orchestration.runs import RunService
-    from factory.roles.developer_role import DeveloperRole
-    from factory.roles.handler import (
-        ArchitectRole,
-        PlannerRole,
-        RequirementRole,
-        RoleHandler,
-        StageRole,
-    )
-    from factory.roles.reviewer import CodeReviewer
-    from factory.roles.test_author_role import TestAuthorRole
-    from factory.roles.verifier import VerifierRole
-    from factory.sandbox.base import LimitedSandbox, SandboxPolicy, SandboxUnavailableError
+    from factory.sandbox.base import LimitedSandbox, Sandbox, SandboxUnavailableError
     from factory.sandbox.docker import DockerSandbox
-    from factory.workspace.manager import WorkspaceManager
 
     llm = LLMSettings()
     provider: LLMProvider = LimitedProvider(
@@ -118,46 +107,27 @@ async def _agent_handler(sessions: SessionFactory, settings: Settings) -> TaskHa
             slot_seconds=llm.request_timeout_seconds + 60,
         )
         provider = SharedLimitProvider(provider, gate)
-    runtime = AgentRuntime(provider, TranscriptStore(sessions))
-    runs = RunService(sessions)
-    roles: dict[str, StageRole] = {
-        "requirement": RequirementRole(sessions, runtime, runs, llm),
-        "architect": ArchitectRole(sessions, runtime, runs, llm),
-        "planner": PlannerRole(sessions, runtime, runs, llm),
-    }
     box = SandboxSettings()
-    policy = SandboxPolicy(
-        image=box.image,
-        cpus=box.cpus,
-        memory_mb=box.memory_mb,
-        pids=box.pids,
-        default_timeout_seconds=box.default_timeout_seconds,
-        max_timeout_seconds=box.max_timeout_seconds,
-        max_output_bytes=box.max_output_bytes,
-        workspace_mb=box.workspace_mb,
-        file_mb=box.file_mb,
-        runtime=box.runtime,
-        extra_dependencies=box.allowed_dependencies,
-    )
-    sandbox = LimitedSandbox(DockerSandbox(policy), box.max_parallel)
+    policy = sandbox_policy(box)
+    docker = DockerSandbox(policy)
+    sandbox: Sandbox | None = LimitedSandbox(docker, box.max_parallel)
     try:
-        await sandbox.check_available()
+        await docker.check_available()
     except SandboxUnavailableError as exc:
         # Fail closed: without isolation no agent may write or run code. Tasks for the
         # developer role will be escalated as a configuration problem, not run unsafely.
         log.warning("worker.developer_disabled", reason=str(exc))
-    else:
-        workspaces = WorkspaceManager(settings.workspace_dir)
-        artifacts = LocalArtifactStore(settings.artifact_dir)
-        reviewer = CodeReviewer(sessions, runtime, sandbox, policy, llm)
-        for author in (DeveloperRole, TestAuthorRole):
-            roles[author.role_name] = author(
-                sessions, runtime, workspaces, sandbox, policy, artifacts, llm, reviewer
-            )
-        roles["verifier"] = VerifierRole(
-            sessions, runtime, runs, workspaces, sandbox, policy, artifacts, llm
-        )
-    return RoleHandler(roles)
+        sandbox = None
+    token = GitHubSettings().token
+    return build_handler(
+        sessions,
+        settings,
+        llm,
+        provider,
+        sandbox,
+        policy,
+        token.get_secret_value() if token else None,
+    )
 
 
 async def _run_worker(settings: Settings, name: HandlerName, delay: float) -> None:
@@ -186,6 +156,78 @@ async def _run_worker(settings: Settings, name: HandlerName, delay: float) -> No
         await worker_.run(stop)
     finally:
         await engine.dispose()
+
+
+@app.command()
+def publish(run_id: UUID) -> None:
+    """Push a verified run to GitHub and open its pull request. Never merges."""
+    result = asyncio.run(_github(run_id, "publish"))
+    draft = " (draft: the base branch has moved)" if result.draft else ""
+    typer.echo(f"pull request #{result.number}{draft}: {result.url}")
+
+
+@app.command()
+def sync(run_id: UUID) -> None:
+    """Read the pull request and CI. A merge made on GitHub completes the run."""
+    result = asyncio.run(_github(run_id, "sync"))
+    typer.echo(
+        f"run {result.run_status}; pull request {result.pull_request}; CI {result.ci}: {result.url}"
+    )
+
+
+async def _github(run_id: UUID, action: str) -> Any:
+    from factory.config import SandboxSettings
+    from factory.github.client import GitHubClient
+    from factory.orchestration.publishing import Publisher
+    from factory.workspace.manager import WorkspaceManager
+
+    token = GitHubSettings().token
+    if token is None:
+        typer.echo("set FACTORY_GITHUB_TOKEN")
+        raise typer.Exit(2)
+    settings = _settings()
+    engine = create_engine(settings.database_url.get_secret_value())
+    publisher = Publisher(
+        create_session_factory(engine),
+        WorkspaceManager(settings.workspace_dir),
+        GitHubClient(token.get_secret_value()),
+        token.get_secret_value(),
+        extra_dependencies=SandboxSettings().allowed_dependencies,
+    )
+    try:
+        return await getattr(publisher, action)(run_id)
+    except FactoryError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from exc
+    finally:
+        await engine.dispose()
+
+
+@app.command("ci-templates")
+def ci_templates(directory: Path) -> None:
+    """Write the CI and deploy files into a checkout of the target repository, for you to
+    review and commit. The factory cannot write these itself."""
+    from factory.github.install import install_templates
+
+    try:
+        written = install_templates(directory)
+    except FileExistsError as exc:
+        typer.echo(f"not overwriting {exc}; nothing was written")
+        raise typer.Exit(1) from exc
+    for path in written:
+        typer.echo(f"wrote {path}")
+
+
+@app.command()
+def doctor() -> None:
+    """Check this machine is ready, without spending money. Exits 1 if it cannot run."""
+    from factory.doctor import run_checks
+
+    checks = asyncio.run(run_checks(_settings()))
+    for check in checks:
+        mark = "ok  " if check.ok else ("FAIL" if check.required else "--  ")
+        typer.echo(f"{mark} {check.name}: {check.detail}")
+    raise typer.Exit(0 if all(c.ok for c in checks if c.required) else 1)
 
 
 @app.command("llm-check")
@@ -268,25 +310,13 @@ def sandbox_check() -> None:
 
     Needs Docker and the image from docker/sandbox. Exits non-zero if any probe fails.
     """
+    from factory.composition import sandbox_policy
     from factory.config import SandboxSettings
-    from factory.sandbox.base import SandboxPolicy, SandboxUnavailableError
+    from factory.sandbox.base import SandboxUnavailableError
     from factory.sandbox.docker import DockerSandbox
     from factory.sandbox.selfcheck import run_selfcheck
 
-    box = SandboxSettings()
-    sandbox = DockerSandbox(
-        SandboxPolicy(
-            image=box.image,
-            cpus=box.cpus,
-            memory_mb=box.memory_mb,
-            pids=box.pids,
-            max_output_bytes=box.max_output_bytes,
-            workspace_mb=box.workspace_mb,
-            file_mb=box.file_mb,
-            runtime=box.runtime,
-            extra_dependencies=box.allowed_dependencies,
-        )
-    )
+    sandbox = DockerSandbox(sandbox_policy(SandboxSettings()))
 
     async def check() -> list[Any]:
         await sandbox.check_available()

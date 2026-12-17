@@ -1,0 +1,4 @@
+[project]
+name = "notifications"
+version = "0.1.0"
+dependencies = ["fastapi", "redis", "aiokafka", "prometheus-client"]

@@ -29,6 +29,7 @@ from factory.domain.enums import (
     TaskStatus,
 )
 from factory.domain.errors import ConflictError, InvalidDocumentError, NotFoundError
+from factory.domain.github import parse_repo_url
 from factory.domain.planning import plan_problems
 from factory.orchestration.state import (
     WAITING_ON_ESCALATIONS,
@@ -127,6 +128,8 @@ class RunService:
         async with self._sessions.begin() as session:
             if await session.scalar(select(Project.id).where(Project.name == name)):
                 raise ConflictError(f"project {name!r} already exists")
+            if repo_url is not None:
+                parse_repo_url(repo_url)
             project = Project(name=name, repo_url=repo_url)
             session.add(project)
         return project

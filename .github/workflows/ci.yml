@@ -1,0 +1,46 @@
+# CI for the factory itself.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install uv==0.13.14
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run lint-imports
+      # The container tests need the sandbox image.
+      - run: docker build -t factory-sandbox:py313 docker/sandbox
+      # The tests start their own PostgreSQL cluster from the runner's installed binaries.
+      - run: uv run pytest -q
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install uv==0.13.14 pip-audit==2.10.1
+      - run: uv export --frozen --no-emit-project --output-file "$RUNNER_TEMP/requirements.txt"
+      - run: pip-audit --require-hashes -r "$RUNNER_TEMP/requirements.txt"

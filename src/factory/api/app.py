@@ -10,12 +10,13 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
 from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from factory.api import schemas as s
 from factory.api.limits import BodyLimit
-from factory.config import Settings
+from factory.config import GitHubSettings, SandboxSettings, Settings
 from factory.domain.documents import PlanContent
-from factory.domain.enums import DocumentKind, RunStatus, TaskStatus
+from factory.domain.enums import DocumentKind, FailureClass, RunStatus, TaskStatus
 from factory.domain.errors import (
     ConflictError,
     FactoryError,
@@ -23,6 +24,8 @@ from factory.domain.errors import (
     NotFoundError,
 )
 from factory.domain.planning import analyze_plan
+from factory.github.client import GitHubClient
+from factory.orchestration.publishing import Publisher
 from factory.orchestration.runs import RunService
 from factory.persistence.db import SessionFactory, create_engine, create_session_factory
 from factory.persistence.models import (
@@ -31,10 +34,13 @@ from factory.persistence.models import (
     Base,
     Document,
     Event,
+    LLMCall,
     Question,
     Run,
     Task,
+    ValidationResult,
 )
+from factory.workspace.manager import WorkspaceManager
 
 MIN_TOKEN_LENGTH = 32
 # Larger than any real document; stops a request from filling memory.
@@ -47,7 +53,44 @@ _ERROR_STATUS: dict[type[FactoryError], int] = {
 _bearer = HTTPBearer(auto_error=False)
 
 
-def create_app(settings: Settings) -> FastAPI:
+async def _work_metrics(session: AsyncSession, registry: CollectorRegistry) -> None:
+    """Spend, tokens, retries and gate results. Labels are small fixed sets, never ids."""
+    calls, cost, read, written, cached = (
+        await session.execute(
+            select(
+                func.count(),
+                func.sum(LLMCall.cost_usd),
+                func.sum(LLMCall.input_tokens),
+                func.sum(LLMCall.output_tokens),
+                func.sum(LLMCall.cache_read_tokens),
+            )
+        )
+    ).one()
+    Gauge("factory_llm_calls", "Model calls", registry=registry).set(calls)
+    Gauge("factory_llm_cost_usd", "Model spend", registry=registry).set(float(cost or 0))
+    tokens = Gauge("factory_llm_tokens", "Model tokens", ["kind"], registry=registry)
+    for kind, value in (("input", read), ("output", written), ("cache_read", cached)):
+        tokens.labels(kind).set(value or 0)
+
+    failures = Gauge("factory_failed_attempts", "Failed attempts", ["class"], registry=registry)
+    rows = await session.execute(
+        select(Attempt.failure_class, func.count()).group_by(Attempt.failure_class)
+    )
+    counts = {failure: count for failure, count in rows}
+    for failure in FailureClass:
+        failures.labels(failure.value).set(counts.get(failure, 0))
+
+    gates = Gauge("factory_gate_results", "Gate results", ["gate", "outcome"], registry=registry)
+    results = await session.execute(
+        select(ValidationResult.gate, ValidationResult.outcome, func.count()).group_by(
+            ValidationResult.gate, ValidationResult.outcome
+        )
+    )
+    for gate, outcome, count in results:
+        gates.labels(gate, outcome.value).set(count)
+
+
+def create_app(settings: Settings, publisher: Publisher | None = None) -> FastAPI:
     token = settings.api_token.get_secret_value() if settings.api_token else ""
     if len(token) < MIN_TOKEN_LENGTH:
         raise ValueError(f"FACTORY_API_TOKEN must be at least {MIN_TOKEN_LENGTH} characters")
@@ -55,6 +98,21 @@ def create_app(settings: Settings) -> FastAPI:
     engine = create_engine(settings.database_url.get_secret_value())
     sessions: SessionFactory = create_session_factory(engine)
     runs = RunService(sessions)
+    github = GitHubSettings()
+    if publisher is None and github.token:
+        secret = github.token.get_secret_value()
+        publisher = Publisher(
+            sessions,
+            WorkspaceManager(settings.workspace_dir),
+            GitHubClient(secret),
+            secret,
+            extra_dependencies=SandboxSettings().allowed_dependencies,
+        )
+
+    def require_publisher() -> Publisher:
+        if publisher is None:
+            raise ConflictError("GitHub is not configured: set FACTORY_GITHUB_TOKEN")
+        return publisher
 
     def require_operator(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
@@ -152,6 +210,14 @@ def create_app(settings: Settings) -> FastAPI:
     async def cancel(run_id: UUID) -> object:
         return await runs.cancel(run_id)
 
+    @api.post("/runs/{run_id}/publish", response_model=s.PublishedOut)
+    async def publish(run_id: UUID) -> object:
+        return await require_publisher().publish(run_id)
+
+    @api.post("/runs/{run_id}/sync", response_model=s.SyncOut)
+    async def sync(run_id: UUID) -> object:
+        return await require_publisher().sync(run_id)
+
     @api.get("/runs/{run_id}/tasks", response_model=list[s.TaskOut])
     async def list_tasks(run_id: UUID, kind: str | None = Query(None)) -> Sequence[object]:
         """All tasks, or only "work" (the plan) or "stage" (the agents before it)."""
@@ -241,6 +307,7 @@ def create_app(settings: Settings) -> FastAPI:
                 counts = {str(status): count for status, count in rows}
                 for status in statuses:
                     gauge.labels(status.value).set(counts.get(status.value, 0))
+            await _work_metrics(session, registry)
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     return app

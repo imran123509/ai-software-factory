@@ -1,0 +1,56 @@
+import os
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Response
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, generate_latest
+from pydantic import BaseModel
+from redis.asyncio import Redis
+
+from app.notifications.service import KafkaPublisher, NotificationService, Publisher
+
+
+class NotificationIn(BaseModel):
+    recipient: str
+    body: str
+
+
+def create_app(redis: Any = None, publisher: Publisher | None = None) -> FastAPI:
+    app = FastAPI()
+    registry = CollectorRegistry()
+    created = Counter("notifications_total", "Notifications", ["status"], registry=registry)
+    service = NotificationService(
+        redis or Redis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379/0")),
+        publisher or KafkaPublisher(os.environ.get("KAFKA_SERVERS", "localhost:9092"), "out"),
+    )
+
+    @app.post("/notifications", status_code=201, operation_id="createNotification")
+    async def create(
+        item: NotificationIn, idempotency_key: str = Header(alias="Idempotency-Key")
+    ) -> dict[str, Any]:
+        record = await service.create(idempotency_key, item.recipient, item.body)
+        created.labels(record["status"]).inc()
+        return record
+
+    @app.get(
+        "/notifications/{notification_id}",
+        operation_id="readNotification",
+        responses={404: {"description": "unknown"}},
+    )
+    async def read(notification_id: str) -> dict[str, Any]:
+        record = await service.read(notification_id)
+        if record is None:
+            raise HTTPException(404, "unknown notification")
+        return record
+
+    @app.get("/health", operation_id="health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/metrics", operation_id="metrics")
+    async def metrics() -> Response:
+        return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
+
+    return app
+
+
+app = create_app()

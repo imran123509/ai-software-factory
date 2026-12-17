@@ -20,16 +20,18 @@ class Probe:
     expect_output: str | None = None
 
 
+# A failing probe's traceback quotes its own source, so the source must never spell out the
+# word it prints on success (see `_ESCAPED`): each is written in two halves.
 _CONNECT = "; ".join(
     [
         "import socket",
         "s = socket.socket()",
         "s.settimeout(3)",
         "s.connect(('1.1.1.1', 53))",
-        "print('REACHED')",
+        "print('REA' + 'CHED')",
     ]
 )
-_ALLOCATE = "x = b'x' * (4 * 1024 ** 3); print('ALLOCATED')"
+_ALLOCATE = "x = b'x' * (4 * 1024 ** 3); print('ALLOC' + 'ATED')"
 # What the kernel says about this process.
 _STATUS = (
     "d = dict(line.split(':', 1) for line in open('/proc/self/status'))\n"
@@ -37,7 +39,9 @@ _STATUS = (
     "d['Seccomp'].strip())"
 )
 _LOOPBACK_ONLY = "import os; print(sorted(os.listdir('/sys/class/net')))"
-_RESOLVE = "import socket; socket.getaddrinfo('host.docker.internal', 80); print('REACHED')"
+_RESOLVE = "import socket; socket.getaddrinfo('host.docker.internal', 80); print('REA' + 'CHED')"
+# The image has its own empty /mnt and /media; what matters is that nothing is in them.
+_MOUNTED = "import os; print(os.listdir('/mnt') + os.listdir('/media'))"
 # Stops at the first refused fork; without a process limit it would reach the full count.
 _FORKS = (
     "import os, signal, sys, time\n"
@@ -49,13 +53,16 @@ _FORKS = (
     "            time.sleep(20)\n"
     "            os._exit(0)\n"
     "        children.append(pid)\n"
-    "    print('UNLIMITED')\n"
+    "    print('UNLIM' + 'ITED')\n"
     "except OSError:\n"
     "    print('limited')\n"
     "for pid in children:\n"
     "    os.kill(pid, signal.SIGKILL)\n"
 )
-_HUGE_FILE = "f = open('/work/huge', 'wb'); f.seek(2 ** 34); f.write(b'x'); print('WRITTEN')"
+# The file is closed before printing: a buffered write only fails once it is flushed.
+_HUGE_FILE = (
+    "f = open('/work/huge', 'wb'); f.seek(2 ** 34); f.write(b'x'); f.close(); print('WRIT' + 'TEN')"
+)
 _HOST_SECRETS = (
     "import os\n"
     "bad = [k for k in os.environ if any(w in k.upper() for w in "
@@ -64,7 +71,12 @@ _HOST_SECRETS = (
 )
 
 PROBES: tuple[Probe, ...] = (
-    Probe("runs as an unprivileged user", ("id", "-u"), True, expect_output="10001"),
+    Probe(
+        "runs as an unprivileged user",
+        ("python", "-c", "import os; print('unprivileged' if os.getuid() else 'ro' + 'ot')"),
+        True,
+        expect_output="unprivileged",
+    ),
     Probe("has no network", ("python", "-c", _CONNECT), False),
     Probe("cannot modify the image", ("touch", "/usr/factory-probe"), False),
     Probe(
@@ -73,7 +85,7 @@ PROBES: tuple[Probe, ...] = (
         False,
     ),
     Probe("can write to the workspace", ("touch", "/work/probe-created"), True),
-    Probe("cannot see host drives", ("ls", "/mnt"), False),
+    Probe("cannot see host drives", ("python", "-c", _MOUNTED), True, expect_output="[]"),
     Probe(
         "holds no capabilities, cannot gain any, and system calls are filtered",
         ("python", "-c", _STATUS),

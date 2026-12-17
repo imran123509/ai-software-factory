@@ -1,0 +1,61 @@
+"""Notifications: idempotent creation and delivery with a bounded number of retries."""
+
+import json
+from typing import Any, Protocol
+from uuid import uuid4
+
+MAX_ATTEMPTS = 3
+
+
+class Publisher(Protocol):
+    async def publish(self, message: bytes) -> None: ...
+
+
+class KafkaPublisher:
+    """Connects on the first message, so creating the application needs no broker."""
+
+    def __init__(self, servers: str, topic: str) -> None:
+        self._servers = servers
+        self._topic = topic
+        self._producer: Any = None
+
+    async def publish(self, message: bytes) -> None:
+        if self._producer is None:
+            from aiokafka import AIOKafkaProducer
+
+            producer = AIOKafkaProducer(bootstrap_servers=self._servers)
+            await producer.start()
+            self._producer = producer
+        await self._producer.send_and_wait(self._topic, message)
+
+
+class NotificationService:
+    def __init__(self, redis: Any, publisher: Publisher) -> None:
+        self._redis = redis
+        self._publisher = publisher
+
+    async def create(self, key: str, recipient: str, body: str) -> dict[str, Any]:
+        identifier = str(uuid4())
+        if not await self._redis.set(f"idempotency:{key}", identifier, nx=True):
+            existing = (await self._redis.get(f"idempotency:{key}")).decode()
+            found = await self.read(existing)
+            if found is not None:
+                return found
+        record = {"id": identifier, "recipient": recipient, "body": body, "status": "pending"}
+        record["status"] = await self._deliver(record)
+        await self._redis.set(f"notification:{identifier}", json.dumps(record))
+        return record
+
+    async def _deliver(self, record: dict[str, Any]) -> str:
+        message = json.dumps(record).encode()
+        for _ in range(MAX_ATTEMPTS):
+            try:
+                await self._publisher.publish(message)
+            except ConnectionError:
+                continue
+            return "sent"
+        return "failed"
+
+    async def read(self, identifier: str) -> dict[str, Any] | None:
+        raw = await self._redis.get(f"notification:{identifier}")
+        return None if raw is None else json.loads(raw)

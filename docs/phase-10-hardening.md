@@ -1,6 +1,6 @@
 # Phase 10: Docker execution and security hardening
 
-Status: **implemented, awaiting approval**. Date: 2026-12-16.
+Status: **approved**. Date: 2026-12-16.
 **No container has ever been run.** Docker is not installed on the development machine, so every
 statement about what a container prevents is a statement about the flags passed to Docker, not
 an observation.
@@ -82,7 +82,8 @@ read-only pointer.
 - **The escape probes are unrun.** The Phase 10 exit test is only half met: the injection and
   host-side escape tests run, the container probes have not.
 - The workspace limit is checked after a job. It does not stop the disk filling during one.
-- On Linux, the container user (10001) may be unable to write the host checkout. Untested.
+- On a Linux host, jobs run as the factory's own unprivileged uid so they can write the
+  checkout. A factory running as root falls back to uid 10001, which cannot write it.
 - Tests share a process with the code they test, so that code could forge results. Black-box
   acceptance tests from a separate container were not built.
 - The lint gate reads the project's own ruff configuration, so a task can relax lint rules.

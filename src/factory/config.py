@@ -69,3 +69,11 @@ class SandboxSettings(BaseSettings):
     default_timeout_seconds: float = Field(default=300, gt=0)
     max_timeout_seconds: float = Field(default=900, gt=0)
     max_output_bytes: int = Field(default=64_000, ge=1000)
+
+
+class GitHubSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="FACTORY_GITHUB_", env_file=".env", extra="ignore")
+
+    # A fine-grained token limited to the target repositories: Contents and Pull requests
+    # read and write, Actions read. Deliberately not Workflows.
+    token: SecretStr | None = None

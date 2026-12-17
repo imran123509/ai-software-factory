@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  - job_name: factory
+    static_configs:
+      # Docker Desktop reaches an API bound to localhost this way. On Linux, start the API
+      # with `--host` set to the Docker bridge address instead.
+      - targets: ["host.docker.internal:8000"]

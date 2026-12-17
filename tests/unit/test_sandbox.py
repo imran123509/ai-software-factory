@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from factory.sandbox.base import ExecResult, SandboxPolicy, ScriptedSandbox
-from factory.sandbox.docker import DockerSandbox, directory_bytes, docker_command
+from factory.sandbox.docker import (
+    UNPRIVILEGED_USER,
+    DockerSandbox,
+    container_user,
+    directory_bytes,
+    docker_command,
+)
 from factory.sandbox.selfcheck import PROBES, run_selfcheck
 
 POLICY = SandboxPolicy(image="img:1", cpus=1.5, memory_mb=512, pids=100, tmp_mb=64)
@@ -32,7 +38,8 @@ def test_every_isolation_flag_is_present_and_correct() -> None:
     assert flag(args, "--memory") == "512m"
     assert flag(args, "--memory-swap") == "512m"  # equal to memory: no swap
     assert flag(args, "--cpus") == "1.5"
-    assert flag(args, "--user") == "10001:10001"
+    assert flag(args, "--user") == container_user()
+    assert not flag(args, "--user").startswith("0:")
     assert flag(args, "--name") == "job-1"
     assert "--rm" in args
     assert flag(args, "--tmpfs").startswith("/tmp:rw,noexec,nosuid,size=64m")  # noqa: S108
@@ -191,3 +198,26 @@ async def test_a_job_that_overfills_the_workspace_fails(
     over = await job()
     assert over.exit_code != 0
     assert "exceeds its 1 MB limit" in over.output
+
+
+def test_a_probe_that_fails_cannot_look_like_an_escape() -> None:
+    """A Python traceback quotes the probe's source, which once made two blocked probes
+    report that they had got through."""
+    for probe in PROBES:
+        source = " ".join(probe.argv)
+        for marker in ("REACHED", "ALLOCATED", "UNLIMITED", "WRITTEN"):
+            assert marker not in source, probe.name
+
+
+def test_jobs_never_run_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 0, raising=False)
+    assert container_user() == UNPRIVILEGED_USER
+    monkeypatch.setattr(os, "getuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 118, raising=False)
+    assert container_user() == "1001:118"  # a Linux host: the factory's own user
+    monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.delattr(os, "getgid", raising=False)
+    assert container_user() == UNPRIVILEGED_USER  # Windows

@@ -1,0 +1,66 @@
+import asyncio
+from typing import Any
+
+import httpx
+import pytest
+from fakeredis import FakeAsyncRedis
+
+from app.main import create_app
+
+
+class Broker:
+    def __init__(self, failures: int = 0) -> None:
+        self.failures = failures
+        self.sent: list[bytes] = []
+
+    async def publish(self, message: bytes) -> None:
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("broker down")
+        self.sent.append(message)
+
+
+def call(broker: Broker, *requests: tuple[str, str, dict[str, Any]]) -> list[httpx.Response]:
+    async def go() -> list[httpx.Response]:
+        app = create_app(FakeAsyncRedis(), broker)
+        transport = httpx.ASGITransport(app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            return [await client.request(m, u, **kwargs) for m, u, kwargs in requests]
+
+    return asyncio.run(go())
+
+
+def post(key: str) -> tuple[str, str, dict[str, Any]]:
+    body = {"recipient": "a", "body": "hello"}
+    return ("POST", "/notifications", {"json": body, "headers": {"Idempotency-Key": key}})
+
+
+@pytest.mark.ac("AC-1")
+def test_a_notification_is_accepted_and_published() -> None:
+    broker = Broker()
+    [response] = call(broker, post("k1"))
+    assert response.status_code == 201
+    assert response.json()["status"] == "sent"
+    assert len(broker.sent) == 1
+
+
+@pytest.mark.ac("AC-2")
+def test_the_same_key_is_delivered_once() -> None:
+    broker = Broker()
+    first, second = call(broker, post("k"), post("k"))
+    assert first.json()["id"] == second.json()["id"]
+    assert len(broker.sent) == 1
+
+
+@pytest.mark.ac("AC-3")
+def test_delivery_is_retried_a_bounded_number_of_times() -> None:
+    [recovered] = call(Broker(failures=2), post("a"))
+    [gave_up] = call(Broker(failures=3), post("b"))
+    assert recovered.json()["status"] == "sent"
+    assert gave_up.json()["status"] == "failed"
+
+
+@pytest.mark.ac("AC-4")
+def test_health_is_reported() -> None:
+    [response] = call(Broker(), ("GET", "/health", {}))
+    assert response.status_code == 200

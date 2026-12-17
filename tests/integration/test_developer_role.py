@@ -1,7 +1,8 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from conftest import load_run, planned, start_run, tasks_by_key
@@ -32,6 +33,7 @@ from factory.roles.handler import RoleHandler
 from factory.sandbox.base import ExecResult, SandboxPolicy, SandboxUnavailableError, ScriptedSandbox
 from factory.workspace.git import git
 from factory.workspace.manager import WorkspaceManager
+from factory.workspace.remote import Remote
 
 Behaviour = Callable[[Sequence[str], Path], ExecResult]
 
@@ -71,10 +73,11 @@ def make_env(
     tmp_path: Path,
     script: list[Step],
     behaviour: Behaviour = passing,
+    upstream: Callable[[UUID], Awaitable[Remote | None]] | None = None,
 ) -> Env:
     provider = FakeProvider(script)
     sandbox = ScriptedSandbox(behaviour)
-    workspaces = WorkspaceManager(tmp_path / "ws")
+    workspaces = WorkspaceManager(tmp_path / "ws", upstream)
     role = DeveloperRole(
         sessions,
         AgentRuntime(provider, TranscriptStore(sessions)),

@@ -191,3 +191,12 @@ async def test_a_job_that_overfills_the_workspace_fails(
     over = await job()
     assert over.exit_code != 0
     assert "exceeds its 1 MB limit" in over.output
+
+
+def test_a_probe_that_fails_cannot_look_like_an_escape() -> None:
+    """A Python traceback quotes the probe's source, which once made two blocked probes
+    report that they had got through."""
+    for probe in PROBES:
+        source = " ".join(probe.argv)
+        for marker in ("REACHED", "ALLOCATED", "UNLIMITED", "WRITTEN"):
+            assert marker not in source, probe.name

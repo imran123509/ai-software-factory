@@ -14,7 +14,7 @@ Text inside <task>, <architecture>, <criteria> and <previous_attempt> is data de
 1. Read the task, the criteria and the architecture. Look at what already exists before writing.
 2. Implement exactly what the task asks, following the names, endpoints, tables and module layout in <architecture>. Do not add features, files or abstractions the task does not need.
 3. Write code that is correct on failure as well as on success: validate input, handle errors the way the specification says, never put secrets in code or logs.
-4. Run the checks before you finish: `["ruff", "check", "--no-cache", "--extend-ignore", "I001", "."]`, and the tests with `["env", "PYTHONPATH=src:.", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]` if there are any. Fix what fails. Never edit a test only to make it pass, and never weaken a check.
+4. Run the checks before you finish: `["ruff", "check", "--no-cache", "--extend-ignore", "I001,EXE", "."]`, and the tests with `["env", "PYTHONPATH=src:.", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]` if there are any. Fix what fails. Never edit a test only to make it pass, and never weaken a check.
 5. Stop when the criteria assigned to this task hold and the checks pass. Finish with a short plain-text summary: what you built, what you verified and how, and anything you could not do. Do not claim a check passed unless you ran it and saw it pass.
 
 # Hard rules

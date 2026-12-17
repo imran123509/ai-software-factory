@@ -25,7 +25,7 @@ jobs:
       - name: syntax
         run: python -c "import ast,pathlib; [ast.parse(p.read_bytes(), str(p)) for p in pathlib.Path('.').rglob('*.py')]"
       - name: lint
-        run: ruff check --no-cache --extend-ignore I001 .
+        run: ruff check --no-cache --extend-ignore I001,EXE .
       - name: tests
         env:
           PYTHONPATH: "src:."

@@ -39,9 +39,10 @@ class Gate:
 
 PYTHON_GATES: tuple[Gate, ...] = (
     Gate("syntax", ("python", "-c", _SYNTAX_CHECK)),
-    # Import order is not judged: ruff decides what is first-party from the files that exist,
-    # so another task adding a package would turn an unchanged file into a failure.
-    Gate("lint", ("ruff", "check", "--no-cache", "--extend-ignore", "I001", ".")),
+    # Not judged: import order (ruff decides what is first-party from the files that exist, so
+    # another task adding a package would fail an unchanged file) and executable bits (a
+    # Windows host mounts every file as executable, and git there does not record them).
+    Gate("lint", ("ruff", "check", "--no-cache", "--extend-ignore", "I001,EXE", ".")),
     Gate(
         "tests",
         (

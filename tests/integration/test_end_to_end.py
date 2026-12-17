@@ -5,12 +5,15 @@ The model is scripted and GitHub is a stand-in, so this says nothing about how w
 build software. It does prove the workflow holds together and that the gates work on a real
 project: here they really run pytest, ruff and the contract comparison.
 
+Where Docker and the sandbox image exist, the same run also uses real containers.
+
 Running them on this machine is safe only because every line of the "generated" project is a
 file in this repository. `HostSandbox` must never exist outside the tests.
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -20,6 +23,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+import pytest
 from conftest import load_run
 from sqlalchemy import select
 from test_publishing import FakeGitHub, LocalPublisher, Origin, sh
@@ -49,6 +53,7 @@ from factory.persistence.db import SessionFactory
 from factory.persistence.models import Event, Project, Run
 from factory.roles.prompts import load_prompt
 from factory.sandbox.base import ExecResult, SandboxPolicy
+from factory.sandbox.docker import DockerSandbox
 from factory.workspace.manager import WorkspaceManager
 
 ROOT = Path(__file__).parents[2]
@@ -344,9 +349,31 @@ class Model:
 # -- the run ---------------------------------------------------------------------------------
 
 
+def image_present() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    command = ["docker", "image", "inspect", SandboxPolicy().image]
+    return subprocess.run(command, capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "isolation",
+    [
+        "host",
+        pytest.param(
+            "docker",
+            marks=pytest.mark.skipif(not image_present(), reason="no Docker or sandbox image"),
+        ),
+    ],
+)
 async def test_the_notification_system_from_requirement_to_merge(
-    sessions: SessionFactory, scheduler: Scheduler, tmp_path: Path, database_url: str
+    sessions: SessionFactory,
+    scheduler: Scheduler,
+    tmp_path: Path,
+    database_url: str,
+    isolation: str,
 ) -> None:
+    sandbox = HostSandbox() if isolation == "host" else DockerSandbox(SandboxPolicy())
     origin = Origin(tmp_path)
     github = FakeGitHub()
     settings = Settings(
@@ -363,7 +390,7 @@ async def test_the_notification_system_from_requirement_to_merge(
         settings,
         LLMSettings(_env_file=None),
         Model(),
-        HostSandbox(),
+        sandbox,
         SandboxPolicy(),
         workspaces=workspaces,
     )

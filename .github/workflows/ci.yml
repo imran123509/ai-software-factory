@@ -26,6 +26,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run lint-imports
+      # The container tests need the sandbox image.
+      - run: docker build -t factory-sandbox:py313 docker/sandbox
       # The tests start their own PostgreSQL cluster from the runner's installed binaries.
       - run: uv run pytest -q
 

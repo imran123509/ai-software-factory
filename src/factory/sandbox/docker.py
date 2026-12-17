@@ -14,6 +14,19 @@ from factory.sandbox.base import ExecResult, SandboxPolicy, SandboxUnavailableEr
 log = structlog.get_logger()
 
 UNPRIVILEGED_USER = "10001:10001"
+
+
+def container_user() -> str:
+    """Who jobs run as. On a Linux host, the factory's own uid, so a job can write the
+    checkout it is given; never root. Elsewhere (Docker Desktop maps file ownership itself)
+    the image's unprivileged user."""
+    getuid = getattr(os, "getuid", None)
+    getgid = getattr(os, "getgid", None)
+    if getuid is None or getgid is None or getuid() == 0:
+        return UNPRIVILEGED_USER
+    return f"{getuid()}:{getgid()}"
+
+
 WORKDIR_IN_CONTAINER = "/work"
 
 
@@ -70,7 +83,7 @@ def docker_command(
         "--cpus",
         str(policy.cpus),
         "--user",
-        UNPRIVILEGED_USER,
+        container_user(),
         "--env",
         "HOME=/tmp",
         "--env",

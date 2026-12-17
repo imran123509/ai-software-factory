@@ -71,7 +71,12 @@ _HOST_SECRETS = (
 )
 
 PROBES: tuple[Probe, ...] = (
-    Probe("runs as an unprivileged user", ("id", "-u"), True, expect_output="10001"),
+    Probe(
+        "runs as an unprivileged user",
+        ("python", "-c", "import os; print('unprivileged' if os.getuid() else 'ro' + 'ot')"),
+        True,
+        expect_output="unprivileged",
+    ),
     Probe("has no network", ("python", "-c", _CONNECT), False),
     Probe("cannot modify the image", ("touch", "/usr/factory-probe"), False),
     Probe(

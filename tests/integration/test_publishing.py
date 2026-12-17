@@ -44,11 +44,11 @@ def sh(cwd: Path, *args: str) -> str:
 class Origin:
     """A repository a person made on the hosting service, with a README on main."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, readme: str = "# demo\n") -> None:
         self.path = root / "origin"
         self.path.mkdir()
         sh(self.path, "init", "-q", "-b", "main")
-        self.commit("README.md", "# demo\n")
+        self.commit("README.md", readme)
 
     def commit(self, name: str, content: str) -> None:
         (self.path / name).write_text(content)
@@ -247,8 +247,9 @@ async def test_work_that_shares_no_history_with_the_remote_is_not_pushed(
     run, _, _, publisher, _ = await verified_run(runs, sessions, scheduler, tmp_path)
     other = tmp_path / "other"
     other.mkdir()
-    publisher.origin = Origin(other)
-    publisher.origin.commit("unrelated.txt", "y\n")
+    # Different content: two identical first commits made in the same second are the same
+    # commit, and would share history after all.
+    publisher.origin = Origin(other, readme="# another project\n")
     with pytest.raises(Exception, match="shares no history"):
         await publisher.publish(run.id)
 
